@@ -4378,7 +4378,7 @@ void main() {
     name: "SAEZ S-46 (Rev. 4.0)",
     Q_kg: 2500, Q_N: 24530, v_max: 0.8, psi_20: 1.45, psi_obj: 1.15, delta_max: 65,
     np: 2, d: 27, D: 175.5, De_exp: 203.6, Na: 3, Nt: 4.5, Lc: 113.4, L0: 206,
-    d_tol: 0.15, D_tol: 1.8,
+    d_tol: 0.15, D_tol: 1.8, L0_tol: 2.0,
     d_rod: 138, d_stem: 56, bushingOD: 145, collarOD: 234, collarID: 214, padOD: 211,
     plateL: 620, plateW: 340, t_inf: 30, t_sup: 35, centers: [[-165, 0], [165, 0]],
     tau_zul: 802, lim_2e6: 686.2, lim_5e5: 734.3,
@@ -4390,7 +4390,7 @@ void main() {
     name: "SAEZ TSL70 (Rev. 4.0)",
     Q_kg: 4000, Q_N: 39240, v_max: 1.1, psi_20: 1.55, psi_obj: 1.2, delta_max: 85,
     np: 4, d: 30, D: 192, De_exp: 223.1, Na: 4, Nt: 5.5, Lc: 156, L0: 285,
-    d_tol: 0.15, D_tol: 1.9,
+    d_tol: 0.15, D_tol: 1.9, L0_tol: 2.5,
     d_rod: 150, d_stem: 75, bushingOD: 158, collarOD: 256, collarID: 232, padOD: 233,
     plateL: 620, plateW: 620, t_inf: 35, t_sup: 40,
     centers: [[-150, -150], [150, -150], [-150, 150], [150, 150]],
@@ -4443,11 +4443,14 @@ function tu(i, t, e = "helical", scen = "nom") {
     };
   }
 
-  // Modo helicoidal EN 13906-1:2013 con escenarios de tolerancia y reparto
-  let k_mult = scen === "min" ? 0.95 : (scen === "wc" || scen === "rep" ? 1.05 : 1.00);
+  // Modo helicoidal EN 13906-1:2013 (§9.8 Ec. 12, §9.9 Ec. 14b, §9.10 Ec. 17)
+  let is_wc = (scen === "wc" || scen === "rep");
+  let k_mult = scen === "min" ? 0.95 : (is_wc ? 1.05 : 1.00);
   let lambda = scen === "rep" ? 1.20 : 1.00;
-  let d_eff = (scen === "wc" || scen === "rep") ? (n.d - n.d_tol) : n.d;
-  let D_eff = (scen === "wc" || scen === "rep") ? (n.D + n.D_tol) : n.D;
+  let d_eff = is_wc ? (n.d - n.d_tol) : n.d;      // Menor alambre -> mayor esfuerzo τ
+  let D_eff = is_wc ? (n.D + n.D_tol) : n.D;
+  let d_clash = is_wc ? (n.d + n.d_tol) : n.d;    // Mayor alambre -> mayor L_c (Ec. 17)
+  let L0_eff = is_wc ? (n.L0 - n.L0_tol) : n.L0;  // Menor L_0 -> menor reserva s_cl
 
   let k_nom = 78500 * Math.pow(n.d, 4) / (8 * Math.pow(n.D, 3) * n.Na);
   let k_ind = k_nom * k_mult;
@@ -4461,23 +4464,24 @@ function tu(i, t, e = "helical", scen = "nom") {
   let tau = Kw * (8 * F_ind_N * D_eff) / (Math.PI * Math.pow(d_eff, 3));
 
   let U_abs = 0.5 * k_tot * (s / 1000) * s;
-  let L_current = n.L0 - s;
-  let Lc_eff = (n.Nt - 0.3) * d_eff;
+  let L_current = L0_eff - s;
+  let Lc_eff = (n.Nt - 0.3) * d_clash;
   let clash_rem = L_current - Lc_eff;
-  let Sa_din = 0.04 * n.Na * (D_eff + d_eff);
+  let clash_pct = (clash_rem / n.delta_max) * 100;
+  let Sa_din = 0.04 * n.Na * (D_eff + d_clash);
   let a0 = (n.L0 - n.Lc) / n.Na;
   let nu_lambda = 0.5 * (n.L0 / n.D);
   let delta_stat = n.Q_N / (k_nom * n.np);
   let sf_5e5 = tau > 0 ? n.lim_5e5 / tau : 99;
   let omega_n = Math.sqrt((k_nom * n.np * 1000) / n.Q_kg);
 
-  let is_safe = (tau <= n.lim_5e5) && (clash_rem > Sa_din) && (a0 > n.d) && (nu_lambda < 2.633) && (U_abs >= (frac >= 0.99 ? U_req : 0));
+  let is_safe = (tau <= n.lim_5e5) && (clash_rem > Sa_din) && (frac < 0.99 || clash_pct >= 15.0) && (a0 > n.d) && (nu_lambda < 2.633) && (U_abs >= (frac >= 0.99 ? U_req : 0));
 
   return {
     model: n, mode: e, scen, delta: s, delta_stat, L_current,
     k_ind, k_tot, Kw, w, F_tot_kN: F_tot_N / 1000, F_ind_kN: F_ind_N / 1000,
     tau, tau_zul: n.tau_zul, sf_5e5, U_req, U_abs,
-    clash_rem, Sa_din, a0, nu_lambda, omega_n, is_safe, crevices: 0
+    clash_rem, clash_pct, Sa_din, a0, nu_lambda, omega_n, is_safe, crevices: 0
   };
 }
 
@@ -4915,7 +4919,7 @@ function ou() {
       ${t.mode === "helical" ? `
         <div>Cortante τ: <b style="color:${t.tau > t.model.lim_5e5 ? "#dc2626" : "#d97706"}">${t.tau.toFixed(1)} MPa</b> (SF<sub>5e5</sub> ${t.sf_5e5.toFixed(3)})</div>
         <div>Energía U_abs: <b style="color:${(go >= 0.99 && t.U_abs < t.U_req) ? "#dc2626" : "#0f172a"}">${t.U_abs.toFixed(1)} J</b> / ${t.U_req.toFixed(1)} J</div>
-        <div>Holgura s_cl: <b>${t.clash_rem.toFixed(1)} mm</b> &gt; S<sub>a,din</sub> ${t.Sa_din.toFixed(1)}</div>
+        <div>Holgura s<sub>cl</sub>: <b>${t.clash_rem.toFixed(1)} mm</b> (${t.clash_pct.toFixed(1)}%) &gt; S<sub>a,din</sub> ${t.Sa_din.toFixed(1)}</div>
         <div>Granallado a0: <b>${t.a0.toFixed(1)} mm</b> &gt; d=${t.model.d}</div>
         <div>Pandeo ν·L0/D: <b>${t.nu_lambda.toFixed(3)}</b> &lt; 2.633</div>
       ` : `
